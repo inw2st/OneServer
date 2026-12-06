@@ -1,0 +1,12 @@
+name: Check installer
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck jq
+      - run: bash -n install.sh && shellcheck install.sh
+      - run: python3 -m unittest discover -s tests -v
