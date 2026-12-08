@@ -247,6 +247,12 @@ EOF
     systemctl enable "$SERVICE"
 }
 
+install_console() {
+    log '대화형 서버 콘솔 설치 중...'
+    fetch 'https://raw.githubusercontent.com/inw2st/OneServer/main/enable-console.sh' -o "$WORK_DIR/enable-console.sh"
+    bash "$WORK_DIR/enable-console.sh" --no-restart
+}
+
 configure_ubuntu_firewall() {
     log "Ubuntu 방화벽: TCP $PORT 허용"
     ufw allow "$PORT/tcp" comment 'Minecraft Java server'
@@ -381,6 +387,7 @@ main() {
     choose_settings
     install_java
     install_server
+    install_console
     configure_ubuntu_firewall
     configure_gcp
     systemctl start "$SERVICE"
@@ -394,7 +401,7 @@ main() {
         printf '\nGoogle Cloud 콘솔의 Cloud Shell에서 다음 명령을 실행하세요:\n%s\n' "$GCP_COMMAND"
         printf '명령 재확인: sudo cat /root/minecraft-gcp-firewall-command.txt\n'
     fi
-    printf '\n로그: sudo journalctl -u minecraft -f\n정지: sudo systemctl stop minecraft\n재시작: sudo systemctl restart minecraft\n'
+    printf '\n대화형 콘솔: sudo minecraft-console\n로그: sudo journalctl -u minecraft -f\n정지: sudo systemctl stop minecraft\n재시작: sudo systemctl restart minecraft\n'
     printf '설정: sudo nano /opt/minecraft/server.properties\n재부팅 후에도 자동 실행됩니다.\n'
     return "$ready"
 }

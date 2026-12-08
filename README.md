@@ -30,6 +30,7 @@ curl -fL https://raw.githubusercontent.com/inw2st/OneServer/main/install.sh -o "
 | Java 경로 | `/opt/minecraft-java/temurin-버전` (시스템 기본 Java 유지) |
 | 실행 계정 | 로그인 불가 시스템 계정 `minecraft` |
 | 서비스 | `minecraft.service`, 재부팅 후 자동 실행 |
+| 대화형 콘솔 | `sudo minecraft-console`, 실시간 로그 및 서버 명령어 입력 |
 | 포트 | 입력한 TCP 포트, 기본 `25565` |
 | 인증 | `online-mode=true` |
 | 원격 콘솔 | RCON 비활성화 |
@@ -60,6 +61,40 @@ VM에 외부 IPv4가 있어야 인터넷에서 접속할 수 있습니다. 조�
 
 ## 서버 관리
 
+### 대화형 콘솔
+
+새로 설치한 서버는 아래 명령으로 콘솔을 엽니다.
+
+```bash
+sudo minecraft-console
+```
+
+실시간 로그를 보면서 `op 닉네임`, `list`, `say 안녕하세요`, `save-all` 등을 입력하세요. 맨 앞 `/`는 생략해도 됩니다. 방향키로 이전 명령을 불러오고 Tab으로 기본 명령을 완성할 수 있습니다.
+
+**`Ctrl+C`, `Ctrl+D` 또는 `:quit`는 콘솔 연결만 닫습니다.** SSH를 종료해도 서버는 계속 실행됩니다. `stop`을 입력하면 서버가 정지합니다. 다시 켜려면 `sudo systemctl start minecraft`를 실행하세요.
+
+콘솔을 열지 않고 명령어 하나만 보낼 수도 있습니다.
+
+```bash
+sudo minecraft-console op 닉네임
+sudo minecraft-console say 서버에 오신 것을 환영합니다
+```
+
+### 이미 설치한 서버에 콘솔 추가
+
+기존 서버에서는 설치 스크립트를 다시 실행하지 말고 아래 업데이트를 한 번 실행하세요.
+
+```bash
+curl -fL https://raw.githubusercontent.com/inw2st/OneServer/main/enable-console.sh -o "$HOME/oneserver-console-update.sh" && sudo bash "$HOME/oneserver-console-update.sh"
+sudo minecraft-console
+```
+
+적용할 때 실행 중인 서버를 **한 번 정상 정지 후 재시작**합니다. 서버가 꺼져 있으면 정지 상태를 유지합니다. 월드, 플러그인, 포트, Java 버전, 메모리 설정은 그대로 사용하고, 기존 서비스 설정은 `/var/backups/oneserver-console`에 저장합니다.
+
+콘솔은 VM 내부의 권한 제한된 FIFO로 서버 표준입력에 연결합니다. 인터넷에 추가 포트를 열거나 RCON을 켜지 않으며, sudo 권한으로 사용합니다. Java 프로세스는 기존과 같이 systemd가 직접 관리하고 로그는 journal에 남습니다.
+
+### 상태 및 설정
+
 ```bash
 # 로그 확인 (Ctrl+C로 나와도 서버는 계속 실행)
 sudo journalctl -u minecraft -f
@@ -84,12 +119,12 @@ Paper 플러그인은 `/opt/minecraft/plugins`에 설치합니다. 서버 계정
 Ubuntu에서 아래 명령으로 문법, ShellCheck와 네트워크/시스템 변경 없는 동작 테스트를 실행합니다.
 
 ```bash
-sudo apt-get install -y shellcheck jq python3
-bash -n install.sh
-shellcheck install.sh
+sudo apt-get install -y shellcheck jq python3 python3-prompt-toolkit
+bash -n install.sh && bash -n enable-console.sh && bash -n console/start-server.sh
+shellcheck install.sh enable-console.sh console/start-server.sh
 python3 -m unittest discover -s tests -v
 ```
 
-GitHub Actions에서도 같은 검사를 실행합니다. 테스트는 버전별 다운로드 선택, Java 매핑, 입력 검증, GCP 태그 보존, 비동기 작업 및 권한 오류 처리를 확인합니다. 실제 GCP VM 생성이나 방화벽 변경은 테스트에 포함하지 않습니다.
+GitHub Actions에서도 같은 검사를 실행합니다. 테스트는 버전별 다운로드 선택, Java 매핑, 입력 검증, GCP 태그 보존, 비동기 작업 및 권한 오류 처리와 콘솔 명령 전달, 연결 종료 후 서버 유지, 기존 실행 설정 보존을 확인합니다. 실제 GCP VM 생성이나 방화벽 변경은 테스트에 포함하지 않습니다.
 
 공식 참고 문서: [Paper 다운로드 API](https://docs.papermc.io/misc/downloads-service/), [Paper Java 요구 사항](https://docs.papermc.io/paper/getting-started/), [Temurin API](https://adoptium.net/installation/ci-scripts/), [GCP 서비스 계정 인증](https://docs.cloud.google.com/compute/docs/access/authenticate-workloads), [GCP 방화벽](https://docs.cloud.google.com/firewall/docs/using-firewalls).
