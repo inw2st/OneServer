@@ -1,11 +1,13 @@
 """Exercise the real FIFO transport and wrapper without a Minecraft installation."""
 import importlib.util
+import fcntl
 import os
 from pathlib import Path
 import pty
 import select
 import subprocess
 import tempfile
+import termios
 import time
 import unittest
 from unittest import mock
@@ -132,9 +134,14 @@ client.subprocess.Popen = lambda *args, **kwargs: popen(
     ['/usr/bin/python3', '-u', '-c', 'import time; print("live-log", flush=True); time.sleep(60)'], **kwargs)
 client.interactive()
 """
+                def own_terminal():
+                    # Match SSH: Ctrl+C must also work between prompt raw modes.
+                    os.setsid()
+                    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
                 client = subprocess.Popen(
                     ["/usr/bin/python3", "-c", runner], stdin=slave, stdout=slave, stderr=slave,
-                    start_new_session=True,
+                    preexec_fn=own_terminal,
                     env={**os.environ, "TERM": "xterm", "PROMPT_TOOLKIT_NO_CPR": "1"},
                 )
                 captured = bytearray()
