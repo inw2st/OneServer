@@ -10,8 +10,9 @@ import sys
 import threading
 
 
-FIFO = Path("/run/minecraft/console.in")
-SERVICE = "minecraft.service"
+SERVER_NAME = "cobbleverse" if Path(sys.argv[0]).name == "cobbleverse-console" else "minecraft"
+FIFO = Path("/run") / SERVER_NAME / "console.in"
+SERVICE = SERVER_NAME + ".service"
 
 
 class ConsoleError(Exception):
@@ -87,12 +88,12 @@ def interactive():
             reader.start()
             try:
                 while True:
-                    command = normalize_command(session.prompt("minecraft> "))
+                    command = normalize_command(session.prompt(SERVER_NAME + "> "))
                     if command in (":quit", ":exit"):
                         break
                     try:
                         if command and not service_running():
-                            raise ConsoleError("서버가 꺼져 있습니다. sudo systemctl start minecraft 로 시작하세요.")
+                            raise ConsoleError(f"서버가 꺼져 있습니다. sudo systemctl start {SERVER_NAME} 로 시작하세요.")
                         send_command(command)
                         if command == "stop":
                             print("서버에 정지 명령을 전송했습니다.")
@@ -120,10 +121,10 @@ def main(argv=None):
     parser.add_argument("command", nargs=argparse.REMAINDER, help="콘솔을 열지 않고 명령어 한 번 전송")
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
-        print("sudo minecraft-console 로 실행하세요.", file=sys.stderr)
+        print(f"sudo {SERVER_NAME}-console 로 실행하세요.", file=sys.stderr)
         return 1
     if not service_running() or not FIFO.exists():
-        print("서버가 꺼져 있거나 콘솔 준비 중입니다. sudo systemctl start minecraft 후 다시 시도하세요.", file=sys.stderr)
+        print(f"서버가 꺼져 있거나 콘솔 준비 중입니다. sudo systemctl start {SERVER_NAME} 후 다시 시도하세요.", file=sys.stderr)
         return 1
     try:
         if args.command:
@@ -132,7 +133,7 @@ def main(argv=None):
         elif sys.stdin.isatty() and sys.stdout.isatty():
             interactive()
         else:
-            raise ConsoleError("SSH 터미널에서 실행하거나 minecraft-console 뒤에 명령어를 적어주세요.")
+            raise ConsoleError(f"SSH 터미널에서 실행하거나 {SERVER_NAME}-console 뒤에 명령어를 적어주세요.")
     except (ConsoleError, OSError, ImportError) as error:
         print("[오류] " + str(error), file=sys.stderr)
         return 1

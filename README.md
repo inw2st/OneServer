@@ -1,6 +1,6 @@
 # OneServer
 
-Ubuntu에서 **Minecraft Java Edition** 서버를 대화형으로 설치합니다. 기본(Vanilla) 또는 Paper와 버전을 선택하면 Java 설치, 서버 다운로드, 서비스 등록, 방화벽 설정을 진행합니다.
+Ubuntu에서 **Minecraft Java Edition** 서버를 대화형으로 설치합니다. 기본(Vanilla), Paper 또는 Cobbleverse 모드팩과 버전을 선택하면 Java 설치, 서버 다운로드, 서비스 등록, 방화벽 설정을 진행합니다.
 
 ## Ubuntu에서 바로 실행
 
@@ -13,15 +13,58 @@ curl -fL https://raw.githubusercontent.com/inw2st/OneServer/main/install.sh -o "
 
 다음 순서로 입력합니다.
 
-1. `1` 기본(Vanilla) / `2` Paper
-2. 목록 번호 또는 정확한 버전명 (`a`를 입력하면 전체 목록 표시)
+1. `1` 기본(Vanilla) / `2` Paper / `3` Cobbleverse
+2. 목록 번호 또는 정확한 버전명 (`a`를 입력하면 전체 목록 표시). Cobbleverse는 마크 버전 대신 **팩 버전**을 선택합니다.
 3. TCP 포트 (기본 `25565`)
 4. 최대 메모리 MB (VM의 여유 메모리에 맞춰 기본값 제안)
 5. 설정 및 [Minecraft EULA](https://aka.ms/MinecraftEULA)를 확인하고 `yes`
 
 정식 릴리스 목록을 실행 시 조회합니다. Paper는 선택한 버전의 최신 **STABLE** 빌드만 설치하며, 해당 버전에 안정 빌드가 없으면 중단합니다. Vanilla는 공식 메타데이터에 서버 다운로드가 있는 버전만 설치할 수 있습니다. 자동으로 다른 버전을 대신 설치하지 않습니다.
 
+## Cobbleverse 모드 서버
+
+GCP VM의 SSH에서 아래 명령을 실행하세요. 곧바로 Cobbleverse 팩 버전 선택 화면으로 들어갑니다.
+
+```bash
+sudo apt-get update && sudo apt-get install -y curl ca-certificates
+curl -fL https://raw.githubusercontent.com/inw2st/OneServer/main/install.sh -o "$HOME/oneserver-install.sh" && sudo bash "$HOME/oneserver-install.sh" --cobbleverse
+```
+
+[공식 Cobbleverse Modrinth 프로젝트](https://modrinth.com/modpack/cobbleverse)의 릴리스 목록에서 설치할 **팩 버전**을 고릅니다. Minecraft 버전과 Fabric Loader 버전은 선택한 팩에 맞춥니다. 모드팩 파일은 Modrinth의 SHA-512로 검증하고, [mrpack-install v0.23.1](https://github.com/nothub/mrpack-install/tree/v0.23.1)이 서버 파일을 구성합니다. 설치 도구도 배포처의 SHA-256 체크섬을 확인합니다.
+
+팩에 포함된 모드·설정·데이터팩·공유 리소스를 설치하며, 팩에서 `server: unsupported`로 표시한 파일은 기본적으로 제외합니다. 단, CobbleFurnies/Rechiseled가 요구하는 **Athena와 Fusion** 라이브러리는 팩의 서버 제외 표시와 실제 서버 의존성이 맞지 않아 예외로 복원합니다. 팩에 있는 동일한 버전·SHA-512의 파일만 사용하고, JAR의 Fabric 메타데이터가 서버 지원(`*` 또는 `server`)인지 확인합니다. 다른 클라이언트 전용 모드를 임의로 추가하지 않습니다.
+
+다운로드와 팩 설치는 별도의 `cobbleverse` 계정으로 실행합니다. 재부팅할 때 팩 버전을 자동 업데이트하지 않습니다. Cobbleverse 1.8.1은 Java 21에서 모드 로딩과 `--help` 실행을 확인했습니다. 실제 GCP VM에서의 월드 생성 및 외부 접속은 사용자의 설치 환경에서 확인해야 합니다.
+
+| 항목 | Cobbleverse 설정 |
+| --- | --- |
+| 서버 폴더 | `/opt/cobbleverse` |
+| 서비스 / 계정 | `cobbleverse.service` / `cobbleverse` |
+| 기본 포트 | `25566` (설치 중 변경 가능) |
+| 콘솔 | `sudo cobbleverse-console` |
+| RAM | 서버 힙 최소 4096MB, 기본 최대 6144MB를 제안. 실제 여유 메모리에 맞춰 제한 |
+| 버전 기록 | `/opt/cobbleverse/install-info.txt` |
+
+기존 `/opt/minecraft` 서버를 덮어쓰거나 정지하지 않고 새 Cobbleverse 서버를 추가합니다. 두 서버를 함께 켜면 두 서버의 메모리가 모두 필요합니다. 기존 서버를 끄고 Cobbleverse만 사용할 경우 `sudo systemctl stop minecraft`로 정지할 수 있습니다. 이미 `/opt/cobbleverse`가 있으면 덮어쓰지 않고 중단합니다.
+
+```bash
+# Cobbleverse 콘솔: Ctrl+C로 콘솔만 종료
+sudo cobbleverse-console
+
+# 정지 / 시작 / 재시작 / 로그
+sudo systemctl stop cobbleverse
+sudo systemctl start cobbleverse
+sudo systemctl restart cobbleverse
+sudo journalctl -u cobbleverse -f
+```
+
+접속할 PC에도 **서버와 같은 Cobbleverse 팩 버전**을 Modrinth App 등으로 설치해야 합니다. Minecraft 버전만 같아서는 충분하지 않습니다. 설치 마지막에 표시되는 외부 IP와 포트(기본 `외부IP:25566`)로 접속하세요. GCP 방화벽 자동 설정에 실패하면 출력된 Cloud Shell 명령도 실행해야 합니다. 그 명령은 `sudo cat /root/cobbleverse-gcp-firewall-command.txt`로 다시 확인할 수 있습니다.
+
+이 기능은 신규 Cobbleverse 서버 구성용입니다. 기존 월드 이전과 기존 모드팩 업데이트는 자동 수행하지 않습니다.
+
 ## 자동으로 설정하는 내용
+
+다음 표는 기본(Vanilla)/Paper 서버 기준입니다. Cobbleverse의 별도 경로와 명령은 위 표를 참고하세요.
 
 | 항목 | 설정 |
 | --- | --- |
@@ -36,7 +79,7 @@ curl -fL https://raw.githubusercontent.com/inw2st/OneServer/main/install.sh -o "
 | 원격 콘솔 | RCON 비활성화 |
 | 다운로드 검증 | Vanilla 공식 SHA-1, Paper 및 Java 공식 SHA-256 |
 
-기존 `/opt/minecraft`, `minecraft` 계정 또는 서비스가 있으면 덮어쓰지 않고 중단합니다. 이 스크립트는 신규 설치용입니다. 기존 월드 업데이트나 Vanilla/Paper 전환은 별도 백업 후 진행하세요. 아주 오래된 버전이나 CPU 조합은 Temurin 런타임을 제공하지 않아 설치할 수 없을 수 있습니다.
+선택한 서버의 폴더, 계정 또는 서비스가 이미 있으면 덮어쓰지 않고 중단합니다. 이 스크립트는 신규 설치용입니다. 기존 월드 업데이트나 Vanilla/Paper 전환은 별도 백업 후 진행하세요. 아주 오래된 버전이나 CPU 조합은 Temurin 런타임을 제공하지 않아 설치할 수 없을 수 있습니다.
 
 ## GCP 포트 개방
 

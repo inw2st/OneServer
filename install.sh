@@ -7,6 +7,9 @@ SERVER_DIR=/opt/minecraft
 JAVA_ROOT=/opt/minecraft-java
 SERVICE=minecraft.service
 MC_USER=minecraft
+CONSOLE_NAME=minecraft-console
+DEFAULT_PORT=25565
+FIREWALL_COMMAND_FILE=/root/minecraft-gcp-firewall-command.txt
 MANIFEST_URL=https://piston-meta.mojang.com/mc/game/version_manifest_v2.json
 PAPER_API=https://fill.papermc.io/v3/projects/paper
 PROJECT_URL=https://github.com/inw2st/OneServer
@@ -63,7 +66,7 @@ check_host() {
     [[ -d /run/systemd/system ]] || die 'systemd로 부팅된 Ubuntu VM이 필요합니다.'
     [[ ! -e $SERVER_DIR && ! -L $SERVER_DIR ]] || die "$SERVER_DIR 가 이미 있습니다. 기존 월드 보호를 위해 설치를 중단합니다."
     [[ ! -e /etc/systemd/system/$SERVICE ]] || die "$SERVICE 가 이미 등록되어 있습니다."
-    if getent passwd "$MC_USER" >/dev/null; then die 'minecraft 계정이 이미 있습니다. 기존 계정 보호를 위해 중단합니다.'; fi
+    if getent passwd "$MC_USER" >/dev/null; then die "$MC_USER 계정이 이미 있습니다. 기존 계정 보호를 위해 중단합니다."; fi
     if systemctl cat "$SERVICE" >/dev/null 2>&1; then die "$SERVICE 가 이미 등록되어 있습니다."; fi
     case $(uname -m) in
         x86_64) JAVA_ARCH=x64 ;;
@@ -73,18 +76,40 @@ check_host() {
     [[ -c /dev/tty ]] || die 'SSH 터미널에서 실행하세요.'
 }
 
-choose_server() {
-    printf '\n=== 마인크래프트 Java Edition 서버 설치 ===\n1) 기본 서버 (Vanilla)\n2) Paper 서버 (플러그인 지원)\n'
+select_server_type() {
+    (($# <= 1)) || die '사용법: sudo bash install.sh [--cobbleverse]'
+    if [[ ${1-} == --cobbleverse ]]; then SERVER_TYPE=cobbleverse
+    elif [[ -n ${1-} ]]; then die '사용법: sudo bash install.sh [--cobbleverse]'
+    else
+    printf '\n=== 마인크래프트 Java Edition 서버 설치 ===\n1) 기본 서버 (Vanilla)\n2) Paper 서버 (플러그인 지원)\n3) Cobbleverse 모드팩 서버\n'
     while :; do
-        ask '서버 종류 [1/2, 기본 1]: ' 1
+        ask '서버 종류 [1/2/3, 기본 1]: ' 1
         case $ANSWER in
             1|vanilla|Vanilla) SERVER_TYPE=vanilla; break ;;
             2|paper|Paper) SERVER_TYPE=paper; break ;;
-            *) warn '1 또는 2를 입력하세요.' ;;
+            3|cobbleverse|Cobbleverse) SERVER_TYPE=cobbleverse; break ;;
+            *) warn '1, 2 또는 3을 입력하세요.' ;;
         esac
     done
+    fi
+    if [[ $SERVER_TYPE == cobbleverse ]]; then
+        SERVER_DIR=/opt/cobbleverse
+        MC_USER=cobbleverse
+        SERVICE=cobbleverse.service
+        CONSOLE_NAME=cobbleverse-console
+        DEFAULT_PORT=25566
+        FIREWALL_COMMAND_FILE=/root/cobbleverse-gcp-firewall-command.txt
+    fi
+}
+
+choose_server() {
     fetch "$MANIFEST_URL" -o "$WORK_DIR/manifest.json"
-    if [[ $SERVER_TYPE == paper ]]; then
+    if [[ $SERVER_TYPE == cobbleverse ]]; then
+        fetch 'https://api.modrinth.com/v2/project/cobbleverse/version' -o "$WORK_DIR/pack-versions.json"
+        jq -er '.[] | select(.version_type == "release" and (.loaders | index("fabric"))) |
+            select(.game_versions | length == 1) | select(any(.files[]; .filename | endswith(".mrpack"))) |
+            .version_number' "$WORK_DIR/pack-versions.json" > "$WORK_DIR/versions"
+    elif [[ $SERVER_TYPE == paper ]]; then
         fetch "$PAPER_API" -o "$WORK_DIR/paper.json"
         jq -er '.versions | to_entries[] | .value[] | select(test("^[0-9]+(\\.[0-9]+)+$"))' \
             "$WORK_DIR/paper.json" | sort -Vu -r > "$WORK_DIR/versions"
@@ -96,7 +121,7 @@ choose_server() {
     ((${#VERSIONS[@]})) || die '설치 가능한 버전이 없습니다.'
     show_versions 20
     while :; do
-        ask '버전 번호(예: 1), 버전명(예: 1.21.11), a=전체 목록 [기본 1]: ' 1
+        ask '목록 번호, 정확한 버전명, a=전체 목록 [기본 1]: ' 1
         if [[ $ANSWER == a ]]; then show_versions "${#VERSIONS[@]}"; continue; fi
         if [[ $ANSWER =~ ^[0-9]{1,4}$ ]] && ((10#$ANSWER >= 1 && 10#$ANSWER <= ${#VERSIONS[@]})); then
             MC_VERSION=${VERSIONS[10#$ANSWER-1]}
@@ -105,6 +130,13 @@ choose_server() {
         if printf '%s\n' "${VERSIONS[@]}" | grep -Fxq -- "$ANSWER"; then MC_VERSION=$ANSWER; break; fi
         warn '목록에 있는 번호 또는 정확한 버전명을 입력하세요.'
     done
+    if [[ $SERVER_TYPE == cobbleverse ]]; then
+        PACK_VERSION=$MC_VERSION
+        jq -e --arg version "$PACK_VERSION" 'first(.[] | select(.version_type == "release" and .version_number == $version))' \
+            "$WORK_DIR/pack-versions.json" > "$WORK_DIR/pack-version.json"
+        MC_VERSION=$(jq -er '.game_versions[0]' "$WORK_DIR/pack-version.json")
+        log "Cobbleverse $PACK_VERSION: 마크 $MC_VERSION (Fabric 버전은 팩 설정을 따릅니다.)"
+    fi
 }
 show_versions() {
     local limit=$1 i
@@ -118,7 +150,13 @@ resolve_download() {
         || die '공식 버전 메타데이터를 찾을 수 없습니다.'
     fetch "$metadata_url" -o "$WORK_DIR/version.json"
     JAVA_MAJOR=$(jq -er '.javaVersion.majorVersion // 8' "$WORK_DIR/version.json")
-    if [[ $SERVER_TYPE == paper ]]; then
+    if [[ $SERVER_TYPE == cobbleverse ]]; then
+        jq -e 'first(.files[] | select(.primary and (.filename | endswith(".mrpack")))) //
+            first(.files[] | select(.filename | endswith(".mrpack")))' "$WORK_DIR/pack-version.json" > "$WORK_DIR/pack-file.json"
+        JAR_URL=$(jq -er '.url' "$WORK_DIR/pack-file.json")
+        JAR_HASH=$(jq -er '.hashes.sha512' "$WORK_DIR/pack-file.json")
+        HASH_TOOL=sha512sum
+    elif [[ $SERVER_TYPE == paper ]]; then
         JAVA_MAJOR=$(paper_java "$MC_VERSION")
         fetch "$PAPER_API/versions/$MC_VERSION/builds" -o "$WORK_DIR/builds.json"
         jq -e 'map(select(.channel == "STABLE")) | sort_by(.id) | last // empty' \
@@ -139,28 +177,33 @@ resolve_download() {
 
 choose_settings() {
     while :; do
-        ask '서버 TCP 포트 [기본 25565]: ' 25565
+        ask "서버 TCP 포트 [기본 $DEFAULT_PORT]: " "$DEFAULT_PORT"
         if valid_port "$ANSWER"; then PORT=$((10#$ANSWER)); else warn '1024~65535 사이 포트가 필요합니다.'; continue; fi
         if ss -H -ltn | awk '{print $4}' | grep -Eq ":${PORT}$"; then warn '이미 사용 중인 포트입니다.'; continue; fi
         break
     done
-    local total_mb available_mb max_mb default_mb
+    local total_mb available_mb max_mb default_mb min_mb=1024
+    if [[ $SERVER_TYPE == cobbleverse ]]; then min_mb=4096; fi
     total_mb=$(awk '/MemTotal:/ {print int($2/1024)}' /proc/meminfo)
     available_mb=$(awk '/MemAvailable:/ {print int($2/1024)}' /proc/meminfo)
     max_mb=$((available_mb-768))
-    ((max_mb >= 1024)) || die '여유 메모리가 부족합니다. 최소 약 2GB, 최신 버전은 4GB 이상 VM을 권장합니다.'
+    ((max_mb >= min_mb)) || die "여유 메모리가 부족합니다. Cobbleverse는 서버에 최소 4GB를 배정할 수 있는 VM을 사용하세요. 일반 서버는 약 2GB 이상이 필요합니다."
     default_mb=$((total_mb/2))
-    ((default_mb <= 4096)) || default_mb=4096
+    if [[ $SERVER_TYPE == cobbleverse ]]; then default_mb=6144
+    else ((default_mb <= 4096)) || default_mb=4096; fi
     ((default_mb <= max_mb)) || default_mb=$max_mb
-    ((default_mb >= 1024)) || default_mb=1024
+    ((default_mb >= min_mb)) || default_mb=$min_mb
     while :; do
-        ask "서버 최대 RAM(MB), 1024~${max_mb} [기본 ${default_mb}]: " "$default_mb"
-        if [[ $ANSWER =~ ^[0-9]{1,7}$ ]] && ((10#$ANSWER >= 1024 && 10#$ANSWER <= max_mb)); then
+        ask "서버 최대 RAM(MB), ${min_mb}~${max_mb} [기본 ${default_mb}]: " "$default_mb"
+        if [[ $ANSWER =~ ^[0-9]{1,7}$ ]] && ((10#$ANSWER >= min_mb && 10#$ANSWER <= max_mb)); then
             RAM_MB=$((10#$ANSWER)); break
         fi
         warn '표시된 범위 안의 MB 숫자를 입력하세요.'
     done
     printf '\n설정: %s %s / Java %s / TCP %s / RAM %sMB\n' "$SERVER_TYPE" "$MC_VERSION" "$JAVA_MAJOR" "$PORT" "$RAM_MB"
+    if [[ $SERVER_TYPE == cobbleverse ]]; then
+        printf 'Cobbleverse 팩 버전: %s / 새 서버 폴더: %s\n접속할 PC도 같은 Cobbleverse 팩 버전을 설치해야 합니다.\n' "$PACK_VERSION" "$SERVER_DIR"
+    fi
     printf '선택한 TCP 포트를 인터넷 전체(IPv4)에 개방합니다.\n'
     printf 'Minecraft EULA: https://aka.ms/MinecraftEULA\n'
     ask '위 설정으로 설치하고 Minecraft EULA에 동의하려면 yes 입력: '
@@ -170,7 +213,13 @@ choose_settings() {
 install_java() {
     local asset_url java_url java_hash
     JAVA_DIR="$JAVA_ROOT/temurin-$JAVA_MAJOR"
-    [[ ! -e $JAVA_DIR && ! -L $JAVA_DIR ]] || die "$JAVA_DIR 가 이미 있습니다. 기존 Java 파일 보호를 위해 중단합니다."
+    if [[ -e $JAVA_DIR || -L $JAVA_DIR ]]; then
+        [[ ! -L $JAVA_DIR && -x $JAVA_DIR/bin/java && -f $JAVA_DIR/release && $(stat -c %u "$JAVA_DIR") == 0 ]] \
+            || die "$JAVA_DIR 가 정상적인 기존 Java 설치가 아닙니다."
+        grep -Eq "^JAVA_VERSION=\"${JAVA_MAJOR}([.\"+-])" "$JAVA_DIR/release" || die '기존 Java의 주 버전이 다릅니다.'
+        log "기존 Temurin Java $JAVA_MAJOR 를 재사용합니다."
+        return
+    fi
     asset_url="https://api.adoptium.net/v3/assets/latest/$JAVA_MAJOR/hotspot?architecture=$JAVA_ARCH&image_type=jre&os=linux&vendor=eclipse"
     log "Temurin Java $JAVA_MAJOR 다운로드 중..."
     fetch "$asset_url" -o "$WORK_DIR/java.json"
@@ -188,16 +237,64 @@ install_java() {
     chmod -R go-w "$JAVA_DIR"
 }
 
+install_mrpack_tool() {
+    local arch asset expected base
+    case $JAVA_ARCH in x64) arch=amd64 ;; aarch64) arch=arm64 ;; *) die '지원하지 않는 CPU입니다.' ;; esac
+    asset="mrpack-install_0.23.1_linux_${arch}.tar.gz"
+    base=https://github.com/nothub/mrpack-install/releases/download/v0.23.1
+    fetch "$base/$asset" -o "$WORK_DIR/$asset"
+    fetch "$base/checksums.txt" -o "$WORK_DIR/mrpack-checksums.txt"
+    expected=$(awk -v name="$asset" '$2 == name {print $1}' "$WORK_DIR/mrpack-checksums.txt")
+    [[ $expected =~ ^[a-fA-F0-9]{64}$ ]] || die 'mrpack-install 체크섬을 찾지 못했습니다.'
+    printf '%s  %s\n' "$expected" "$WORK_DIR/$asset" | sha256sum -c -
+    mkdir "$WORK_DIR/mrpack-tool"
+    tar -xzf "$WORK_DIR/$asset" -C "$WORK_DIR/mrpack-tool"
+    install -d -m 755 /usr/local/lib/oneserver
+    install -m 755 -o root -g root "$WORK_DIR/mrpack-tool/mrpack-install" /usr/local/lib/oneserver/mrpack-install
+}
+
+install_cobbleverse_files() {
+    PACK_LOADER=$(python3 - "$WORK_DIR/server.jar" "$MC_VERSION" <<'PY'
+import json
+import re
+import sys
+import zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    if archive.getinfo('modrinth.index.json').file_size > 2 * 1024 * 1024:
+        raise SystemExit('Modrinth index is too large')
+    index = json.loads(archive.read('modrinth.index.json'))
+dependencies = index['dependencies']
+loader = dependencies.get('fabric-loader', '')
+if dependencies.get('minecraft') != sys.argv[2] or not re.fullmatch(r'[0-9A-Za-z._+-]+', loader):
+    raise SystemExit('Cobbleverse Minecraft/Fabric dependencies do not match the selected release')
+print(loader)
+PY
+    )
+    log "Cobbleverse가 지정한 Fabric $PACK_LOADER 설치 중..."
+    install_mrpack_tool
+    install -m 600 -o "$MC_USER" -g "$MC_USER" "$WORK_DIR/server.jar" "$SERVER_DIR/.cobbleverse.mrpack"
+    # Installer and downloaded pack contents run as the server account, never root.
+    runuser -u "$MC_USER" -- env HOME="$SERVER_DIR" XDG_CACHE_HOME="$SERVER_DIR/.cache" \
+        /usr/local/lib/oneserver/mrpack-install "$SERVER_DIR/.cobbleverse.mrpack" \
+        --server-dir "$SERVER_DIR" --server-file server.jar
+    fetch 'https://raw.githubusercontent.com/inw2st/OneServer/main/modpacks/cobbleverse-libraries.py' -o "$WORK_DIR/cobbleverse-libraries.py"
+    install -m 755 -o root -g root "$WORK_DIR/cobbleverse-libraries.py" /usr/local/lib/oneserver/cobbleverse-libraries.py
+    runuser -u "$MC_USER" -- python3 /usr/local/lib/oneserver/cobbleverse-libraries.py "$SERVER_DIR/.cobbleverse.mrpack" "$SERVER_DIR"
+    [[ -f $SERVER_DIR/server.jar && -d $SERVER_DIR/mods && -f $SERVER_DIR/packstate.json ]] \
+        || die 'Cobbleverse 서버 파일이 완성되지 않았습니다.'
+    rm -f -- "$SERVER_DIR/.cobbleverse.mrpack"
+    chown -hR "$MC_USER:$MC_USER" "$SERVER_DIR"
+}
+
 install_server() {
-    log "$SERVER_TYPE $MC_VERSION 서버 다운로드 및 체크섬 검증 중..."
+    log "$SERVER_TYPE $MC_VERSION 다운로드 및 체크섬 검증 중..."
     fetch "$JAR_URL" -o "$WORK_DIR/server.jar"
     printf '%s  %s\n' "$JAR_HASH" "$WORK_DIR/server.jar" | "$HASH_TOOL" -c -
-    if getent passwd "$MC_USER" >/dev/null; then
-        die 'minecraft 계정이 이미 있습니다. 기존 계정 보호를 위해 중단합니다.'
-    fi
+    if getent passwd "$MC_USER" >/dev/null; then die "$MC_USER 계정이 이미 있습니다. 기존 계정 보호를 위해 중단합니다."; fi
     useradd --system --user-group --home-dir "$SERVER_DIR" --shell /usr/sbin/nologin "$MC_USER"
     install -d -m 750 -o "$MC_USER" -g "$MC_USER" "$SERVER_DIR"
-    install -m 640 -o "$MC_USER" -g "$MC_USER" "$WORK_DIR/server.jar" "$SERVER_DIR/server.jar"
+    if [[ $SERVER_TYPE == cobbleverse ]]; then install_cobbleverse_files
+    else install -m 640 -o "$MC_USER" -g "$MC_USER" "$WORK_DIR/server.jar" "$SERVER_DIR/server.jar"; fi
     printf 'eula=true\n' > "$SERVER_DIR/eula.txt"
     cat > "$SERVER_DIR/server.properties" <<EOF
 server-port=$PORT
@@ -211,6 +308,9 @@ simulation-distance=6
 EOF
     printf 'type=%s\nversion=%s\njava=%s\nport=%s\n' "$SERVER_TYPE" "$MC_VERSION" "$JAVA_MAJOR" "$PORT" \
         > "$SERVER_DIR/install-info.txt"
+    if [[ $SERVER_TYPE == cobbleverse ]]; then
+        printf 'pack-version=%s\nloader-version=%s\n' "$PACK_VERSION" "$PACK_LOADER" >> "$SERVER_DIR/install-info.txt"
+    fi
     chown "$MC_USER:$MC_USER" "$SERVER_DIR/eula.txt" "$SERVER_DIR/server.properties" "$SERVER_DIR/install-info.txt"
     chmod 640 "$SERVER_DIR/eula.txt" "$SERVER_DIR/server.properties" "$SERVER_DIR/install-info.txt"
     cat > "/etc/systemd/system/$SERVICE" <<EOF
@@ -250,7 +350,8 @@ EOF
 install_console() {
     log '대화형 서버 콘솔 설치 중...'
     fetch 'https://raw.githubusercontent.com/inw2st/OneServer/main/enable-console.sh' -o "$WORK_DIR/enable-console.sh"
-    bash "$WORK_DIR/enable-console.sh" --no-restart
+    if [[ $SERVER_TYPE == cobbleverse ]]; then bash "$WORK_DIR/enable-console.sh" --no-restart --cobbleverse
+    else bash "$WORK_DIR/enable-console.sh" --no-restart; fi
 }
 
 configure_ubuntu_firewall() {
@@ -345,7 +446,7 @@ configure_gcp() {
     GCP_TAG="mc-${instance_id}-${PORT}"
     GCP_RULE=$GCP_TAG
     EXTERNAL_IP=$(metadata instance/network-interfaces/0/access-configs/0/external-ip 2>/dev/null) || EXTERNAL_IP=
-    gcp_fallback /root/minecraft-gcp-firewall-command.txt
+    gcp_fallback "$FIREWALL_COMMAND_FILE"
     log 'GCP VM 네트워크 태그 및 VPC 방화벽 자동 설정 중...'
     if gcp_apply; then
         GCP_STATUS="GCP VPC 허용 규칙 설정 완료: TCP $PORT (상위 정책은 별도 적용)"
@@ -373,6 +474,8 @@ wait_for_server() {
 }
 
 main() {
+    ((EUID == 0)) || die "sudo bash $0 로 실행하세요."
+    select_server_type "$@"
     check_host
     WORK_DIR=$(mktemp -d /tmp/servermaker.XXXXXXXX)
     chmod 700 "$WORK_DIR"
@@ -381,7 +484,7 @@ main() {
     export DEBIAN_FRONTEND=noninteractive
     log '필수 패키지 설치 중...'
     apt-get update
-    apt-get install -y ca-certificates curl jq tar gzip ufw iproute2 libfontconfig1
+    apt-get install -y ca-certificates curl jq tar gzip ufw iproute2 libfontconfig1 python3
     choose_server
     resolve_download
     choose_settings
@@ -399,10 +502,11 @@ main() {
     else printf '접속 주소: VM의 외부 IPv4:%s (외부 IP가 없다면 먼저 할당하세요)\n' "$PORT"; fi
     if [[ $GCP_STATUS == *미완료* && -n ${GCP_COMMAND-} ]]; then
         printf '\nGoogle Cloud 콘솔의 Cloud Shell에서 다음 명령을 실행하세요:\n%s\n' "$GCP_COMMAND"
-        printf '명령 재확인: sudo cat /root/minecraft-gcp-firewall-command.txt\n'
+        printf '명령 재확인: sudo cat %s\n' "$FIREWALL_COMMAND_FILE"
     fi
-    printf '\n대화형 콘솔: sudo minecraft-console\n로그: sudo journalctl -u minecraft -f\n정지: sudo systemctl stop minecraft\n재시작: sudo systemctl restart minecraft\n'
-    printf '설정: sudo nano /opt/minecraft/server.properties\n재부팅 후에도 자동 실행됩니다.\n'
+    printf '\n대화형 콘솔: sudo %s\n로그: sudo journalctl -u %s -f\n정지: sudo systemctl stop %s\n재시작: sudo systemctl restart %s\n' "$CONSOLE_NAME" "$SERVICE" "$SERVICE" "$SERVICE"
+    printf '설정: sudo nano %s/server.properties\n재부팅 후에도 자동 실행됩니다.\n' "$SERVER_DIR"
+    if [[ $SERVER_TYPE == cobbleverse ]]; then printf '접속 PC에 설치할 Cobbleverse 버전: %s\n' "$PACK_VERSION"; fi
     return "$ready"
 }
 
